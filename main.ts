@@ -1,0 +1,163 @@
+/**
+ * main.ts — build script for the Emberfall Vale make.fun entry.
+ *
+ * Run from the repo root with Node 22+:
+ *   node main.ts
+ *
+ * It copies game/ and screenshots/ into /output and writes
+ * /output/dossier.json using buildDossier from vendor/makefun-game.ts.
+ * Output goes to /output (absolute) so the grader finds it in place.
+ */
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { join, resolve, sep } from "node:path";
+import { buildDossier } from "./vendor/makefun-game.ts";
+
+const ROOT = resolve(process.cwd());
+const OUT = "/output";
+
+const GAME_DIR = join(ROOT, "game");
+const SHOTS_DIR = join(ROOT, "screenshots");
+
+function sha256(buf: Buffer): string {
+  return createHash("sha256").update(buf).digest("hex");
+}
+
+function listFiles(dir: string, base: string): string[] {
+  const out: string[] = [];
+  for (const name of readdirSync(dir).sort()) {
+    const full = join(dir, name);
+    const rel = base ? base + "/" + name : name;
+    if (statSync(full).isDirectory()) out.push(...listFiles(full, rel));
+    else out.push(rel);
+  }
+  return out;
+}
+
+/** Minimal PNG dimension reader (IHDR chunk). Throws on non-PNG data. */
+function pngSize(buf: Buffer): { width: number; height: number } {
+  if (buf.length < 24 || buf.readUInt32BE(0) !== 0x89504e47) {
+    throw new Error("not a PNG file");
+  }
+  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+}
+
+const SHOT_LABELS: Record<string, string> = {
+  "01-day.jpg": "Day — gathering wood by the campfire",
+  "02-dusk.jpg": "Dusk — walls and a lit campfire before night",
+  "03-night.jpg": "Night — wolves at the edge of the firelight",
+  "04-gameover.jpg": "Game over — the vale claims another survivor",
+};
+
+/** Competition limits for screenshots (enforced at build time). */
+const MAX_SHOT_BYTES = 256 * 1024;
+const MAX_SHOT_LONG_SIDE = 1280;
+const MIN_SHOT_SHORT_SIDE = 480;
+
+function validateScreenshot(name: string, width: number, height: number, bytes: number): void {
+  if (bytes > MAX_SHOT_BYTES) {
+    throw new Error(`screenshot ${name} is ${bytes} bytes, over the ${MAX_SHOT_BYTES} byte limit`);
+  }
+  const longSide = Math.max(width, height);
+  const shortSide = Math.min(width, height);
+  if (longSide > MAX_SHOT_LONG_SIDE) {
+    throw new Error(`screenshot ${name} long side is ${longSide}px, over the ${MAX_SHOT_LONG_SIDE}px limit`);
+  }
+  if (shortSide < MIN_SHOT_SHORT_SIDE) {
+    throw new Error(`screenshot ${name} short side is ${shortSide}px, under the ${MIN_SHOT_SHORT_SIDE}px minimum`);
+  }
+}
+
+function main(): void {
+  if (!existsSync(GAME_DIR)) throw new Error("missing game/ directory");
+  if (!existsSync(SHOTS_DIR)) throw new Error("missing screenshots/ directory");
+
+  mkdirSync(OUT, { recursive: true });
+  cpSync(GAME_DIR, join(OUT, "game"), { recursive: true });
+  cpSync(SHOTS_DIR, join(OUT, "screenshots"), { recursive: true });
+
+  const files = listFiles(GAME_DIR, "game").map((rel) => {
+    const buf = readFileSync(join(ROOT, rel.split("/").join(sep)));
+    return { path: rel, bytes: buf.length, sha256: sha256(buf) };
+  });
+
+  const screenshots = readdirSync(SHOTS_DIR)
+    .filter((n) => /\.(png|jpe?g)$/i.test(n))
+    .sort()
+    .map((name) => {
+      const buf = readFileSync(join(SHOTS_DIR, name));
+      let width = 0;
+      let height = 0;
+      if (/\.png$/i.test(name)) {
+        const size = pngSize(buf);
+        width = size.width;
+        height = size.height;
+      } else {
+        // JPEG: walk markers for the SOF segment that carries dimensions.
+        let off = 2;
+        while (off + 9 < buf.length) {
+          if (buf[off] !== 0xff) break;
+          const marker = buf[off + 1];
+          const len = buf.readUInt16BE(off + 2);
+          if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+            height = buf.readUInt16BE(off + 5);
+            width = buf.readUInt16BE(off + 7);
+            break;
+          }
+          off += 2 + len;
+        }
+      }
+      return {
+        file: name,
+        width,
+        height,
+        bytes: buf.length,
+        label: SHOT_LABELS[name] ?? name,
+        cover: false,
+      };
+    })
+    .map((shot) => {
+      validateScreenshot(shot.file, shot.width, shot.height, shot.bytes);
+      return shot;
+    });
+
+  if (screenshots.length < 3 || screenshots.length > 4) {
+    throw new Error(`expected 3 or 4 screenshots, found ${screenshots.length}`);
+  }
+
+  const dossier = buildDossier({
+    game: {
+      title: "Emberfall Vale",
+      slug: "best-survival-game-20261130-2200",
+      description:
+        "An original top-down 2D survival game. Gather wood, stone, berries and fiber by day, build a campfire, torch, walls and bandages, and hold the firelight against the wolves that hunt each night. Survive 5 days to win.",
+      controls: [
+        "WASD / arrows — move",
+        "Mouse — aim, click or Space — swing axe",
+        "E — eat a berry (+25 food, +5 health)",
+        "1 campfire · 2 torch · 3 sturdy axe · 4 wall · 5 bandage",
+        "F — feed the campfire with wood",
+        "B — use a bandage (+30 health)",
+        "P — pause · M — mute",
+      ],
+      features: [
+        "Day and night cycle with dusk and dawn",
+        "Health and hunger readouts with starvation and regeneration",
+        "Inventory: wood, stone, berries, fiber, bandages",
+        "Gathering: chop trees, rocks, berry bushes and fiber plants",
+        "Building: campfire, torch, sturdy axe, walls, bandages",
+        "Night threat: wolves that hunt the player and chew walls",
+        "Campfire light repels wolves; torch light slows them",
+        "WebAudio sound effects, synthesized in code",
+      ],
+      winCondition: "Survive 5 full days and nights in Emberfall Vale.",
+    },
+    files,
+    screenshots,
+  });
+
+  writeFileSync(join(OUT, "dossier.json"), JSON.stringify(dossier, null, 2) + "\n", "utf8");
+  console.log(`wrote ${join(OUT, "dossier.json")} (${files.length} game files, ${screenshots.length} screenshots)`);
+}
+
+main();
