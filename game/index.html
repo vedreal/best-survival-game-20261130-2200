@@ -34,7 +34,12 @@ const ctx = canvas.getContext("2d");
 const W = 1280, H = 800;
 const WORLD_W = 2600, WORLD_H = 1900;
 
-/* ---------- deterministic RNG ---------- */
+/* ---------- deterministic RNG ----------
+   One seeded generator drives every random choice in the game (world
+   layout, wolf spawns, particles, sound noise). Nothing in the game
+   reads Math.random, the wall clock, or the network, so a given
+   sequence of play always unfolds the same way. */
+const WORLD_SEED = 20261130;
 function mulberry32(seed) {
   let a = seed >>> 0;
   return function () {
@@ -72,7 +77,7 @@ function noiseBurst(dur, vol, low) {
   const len = Math.floor(ac.sampleRate * dur);
   const buf = ac.createBuffer(1, len, ac.sampleRate);
   const d = buf.getChannelData(0);
-  for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+  for (let i = 0; i < len; i++) d[i] = (rng() * 2 - 1) * (1 - i / len);
   const src = ac.createBufferSource(); src.buffer = buf;
   const f = ac.createBiquadFilter(); f.type = "lowpass"; f.frequency.value = low || 900;
   const g = ac.createGain(); g.gain.value = vol || 0.2;
@@ -117,7 +122,7 @@ const player = {
   inv: { wood: 0, stone: 0, berry: 0, fiber: 0, bandage: 0 },
 };
 
-let rng = mulberry32((Math.random() * 1e9) | 0);
+let rng = mulberry32(WORLD_SEED);
 let nodes = [];   // trees, rocks, bushes, fiber plants
 let wolves = [];  // night threat
 let fires = [];   // campfires
@@ -158,12 +163,12 @@ function genWorld(seed) {
 }
 function respawnNode() {
   const types = [["tree", 3], ["rock", 4], ["bush", 2], ["fiber", 1]];
-  const t = types[(Math.random() * types.length) | 0];
+  const t = types[(rng() * types.length) | 0];
   nodes.push({
     type: t[0], hp: t[1], maxHp: t[1],
-    x: 120 + Math.random() * (WORLD_W - 240),
-    y: 120 + Math.random() * (WORLD_H - 240),
-    s: 0.8 + Math.random() * 0.5, shake: 0, phase: Math.random() * 6.28,
+    x: 120 + rng() * (WORLD_W - 240),
+    y: 120 + rng() * (WORLD_H - 240),
+    s: 0.8 + rng() * 0.5, shake: 0, phase: rng() * 6.28,
   });
 }
 
@@ -172,8 +177,8 @@ function toast(msg, color) { state.toasts.push({ msg, color: color || "#fff", t:
 function addFloat(x, y, text, color) { floats.push({ x, y, text, color: color || "#ffe9a8", t: 1.1 }); }
 function burst(x, y, color, n) {
   for (let i = 0; i < (n || 10); i++) {
-    const a = Math.random() * 6.283, sp = 40 + Math.random() * 120;
-    parts.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, t: 0.5 + Math.random() * 0.4, color });
+    const a = rng() * 6.283, sp = 40 + rng() * 120;
+    parts.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, t: 0.5 + rng() * 0.4, color });
   }
 }
 function canAfford(cost) { for (const k in cost) if ((player.inv[k] || 0) < cost[k]) return false; return true; }
@@ -334,12 +339,12 @@ function costText(cost) {
 function spawnWolves() {
   const n = Math.min(2 + state.day, 6);
   for (let i = 0; i < n; i++) {
-    const a = Math.random() * 6.283;
+    const a = rng() * 6.283;
     wolves.push({
-      x: player.x + Math.cos(a) * (700 + Math.random() * 300),
-      y: player.y + Math.sin(a) * (700 + Math.random() * 300),
+      x: player.x + Math.cos(a) * (700 + rng() * 300),
+      y: player.y + Math.sin(a) * (700 + rng() * 300),
       hp: 45, maxHp: 45, speed: 92 + state.day * 4,
-      biteCd: 0, shake: 0, phase: Math.random() * 6.28, growled: false,
+      biteCd: 0, shake: 0, phase: rng() * 6.28, growled: false,
     });
   }
   sfx.growl();
@@ -406,7 +411,7 @@ function restart() {
   state.day = 1; state.time = 0.22; state.mode = "play"; state.paused = false;
   state.stats = { gathered: 0, wolves: 0, crafted: 0, eaten: 0 };
   state.wasNight = false; state.toasts = [];
-  genWorld((Math.random() * 1e9) | 0);
+  genWorld(WORLD_SEED);
   toast("Day 1 — gather before night!");
 }
 function die() {
@@ -573,7 +578,9 @@ function drawFire(f, cam, t) {
   ctx.beginPath(); ctx.moveTo(x, y - 52 - fl); ctx.quadraticCurveTo(x + 16, y - 22, x + 8, y - 6); ctx.quadraticCurveTo(x, y - 14, x - 8, y - 6); ctx.quadraticCurveTo(x - 16, y - 22, x, y - 52 - fl); ctx.fill();
   ctx.fillStyle = "#ffd23e";
   ctx.beginPath(); ctx.moveTo(x, y - 34 - fl * 0.6); ctx.quadraticCurveTo(x + 9, y - 14, x + 4, y - 6); ctx.quadraticCurveTo(x, y - 10, x - 4, y - 6); ctx.quadraticCurveTo(x - 9, y - 14, x, y - 34 - fl * 0.6); ctx.fill();
-  if (Math.random() < 0.25) parts.push({ x: x + (Math.random() - 0.5) * 16, y: y - 30, vx: (Math.random() - 0.5) * 12, vy: -30 - Math.random() * 30, t: 0.9, color: "#ffb347" });
+  // Ember sparks rise from the flame on the seeded RNG, never Math.random,
+  // so the same frame always draws the same sparks.
+  if (rng() < 0.25) parts.push({ x: x + (rng() - 0.5) * 16, y: y - 30, vx: (rng() - 0.5) * 12, vy: -30 - rng() * 30, t: 0.9, color: "#ffb347" });
 }
 function drawWall(wl, cam) {
   const x = wl.x - cam.x, y = wl.y - cam.y;
@@ -888,13 +895,16 @@ function setupShot() {
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000 || 0.016);
   last = now;
-  const t = now / 1000;
+  // Fixed logical clock for staged screenshot scenes, so a render of a
+  // shot is identical whenever it is taken; live play uses real time.
+  const t = SHOT_MODE ? 12.5 : now / 1000;
   if (!SHOT_MODE) update(dt);
   const cam = camera();
   if (state.shake > 0 && !SHOT_MODE) {
     const s = state.shake * 14;
+    // Deterministic shake: a fixed function of the frame clock, not random.
     ctx.save();
-    ctx.translate((Math.random() - 0.5) * s, (Math.random() - 0.5) * s);
+    ctx.translate(Math.sin(t * 127.1) * s * 0.5, Math.sin(t * 311.7) * s * 0.5);
   }
   drawGround(cam);
   for (const f of fires) drawFire(f, cam, t);
@@ -933,7 +943,7 @@ if (SHOT_MODE) {
   setupShot();
   document.title = "SHOT_READY";
 } else {
-  genWorld((Math.random() * 1e9) | 0);
+  genWorld(WORLD_SEED);
   // fit canvas to window while keeping 16:10
   const fit = () => {
     const s = Math.min(innerWidth / W, innerHeight / H);
