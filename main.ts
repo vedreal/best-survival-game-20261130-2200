@@ -8,13 +8,18 @@
  * /output/dossier.json using buildDossier from vendor/makefun-game.ts.
  * Output goes to /output (absolute) so the grader finds it in place.
  */
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { buildDossier } from "./vendor/makefun-game.ts";
 
-const ROOT = resolve(process.cwd());
-const OUT = "/output";
+// The grader runs `node /bot/main.ts` with its working directory set to /,
+// never /bot, so the repo root must come from this file's own location,
+// not from process.cwd(). Outside the grader, MAKEFUN_OUTPUT_DIR stands
+// in for /output.
+const ROOT = dirname(fileURLToPath(import.meta.url));
+const OUT = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
 
 const GAME_DIR = join(ROOT, "game");
 const SHOTS_DIR = join(ROOT, "screenshots");
@@ -73,6 +78,19 @@ function main(): void {
   if (!existsSync(SHOTS_DIR)) throw new Error("missing screenshots/ directory");
 
   mkdirSync(OUT, { recursive: true });
+  // The grader hands the program a fresh /output, but if this ever runs
+  // twice against the same one, the first run's copies are read-only
+  // (mode 0444, copied from the read-only repo), so overwriting them
+  // would fail with EACCES. Clear only the entries inside the target
+  // directories — never /output itself, which the program may not
+  // remove, rename or chmod — then copy fresh.
+  for (const target of [join(OUT, "game"), join(OUT, "screenshots")]) {
+    if (existsSync(target)) {
+      for (const name of readdirSync(target)) {
+        rmSync(join(target, name), { recursive: true, force: true });
+      }
+    }
+  }
   cpSync(GAME_DIR, join(OUT, "game"), { recursive: true });
   cpSync(SHOTS_DIR, join(OUT, "screenshots"), { recursive: true });
 
@@ -156,8 +174,12 @@ function main(): void {
     screenshots,
   });
 
-  writeFileSync(join(OUT, "dossier.json"), JSON.stringify(dossier, null, 2) + "\n", "utf8");
-  console.log(`wrote ${join(OUT, "dossier.json")} (${files.length} game files, ${screenshots.length} screenshots)`);
+  const dossierPath = join(OUT, "dossier.json");
+  // A stale dossier.json from an earlier run in the same /output would
+  // be read-only; remove it first so the fresh write cannot EACCES.
+  if (existsSync(dossierPath)) rmSync(dossierPath, { force: true });
+  writeFileSync(dossierPath, JSON.stringify(dossier, null, 2) + "\n", "utf8");
+  console.log(`wrote ${dossierPath} (${files.length} game files, ${screenshots.length} screenshots)`);
 }
 
 main();
